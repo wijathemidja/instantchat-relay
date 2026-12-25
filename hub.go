@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -20,9 +21,17 @@ const (
 	opRegister    = 4
 	opBell        = 5
 
+	// Frames that wait for a phone that is away. See wait.go.
+	opStoreDay  = 6 // also how they are handed over
+	opStoreWeek = 7
+	opConfirm   = 8
+	opHello     = 9
+	opStored    = 10
+	opRefused   = 11
+
 	maxIDsPerMessage = 128
 	maxMailboxes     = 2048 // per connection
-	busyMailboxes    = 128  // per connection, once the relay holds many
+	busyMailboxes    = 512  // per connection, once the relay holds many
 	manyMailboxes    = 1_000_000
 	sendQueue        = 64 // frames; at most 512 KiB per connection
 	framesPerSecond  = 40
@@ -37,12 +46,15 @@ type client struct {
 	out  chan []byte
 	subs map[mailbox]struct{} // guarded by hub.mu
 	dev  *device              // guarded by pushes.mu
+
+	queue       []*item // to hand over; guarded by hub.mu
+	unconfirmed int     // guarded by hub.mu
 }
 
-// hub forwards frames between connected clients. It has no storage: a frame
-// for a mailbox nobody is listening to is dropped. It never logs ids,
-// addresses or traffic. Push registrations are the only thing remembered
-// after a phone disconnects, and only in memory.
+// hub forwards frames between connected clients. A frame for a mailbox nobody
+// is listening to is dropped, unless it was sent to wait there. It never logs
+// ids, addresses or traffic. Push registrations and waiting frames are the only
+// things remembered after a phone disconnects, and only in memory.
 type hub struct {
 	mu       sync.RWMutex
 	boxes    map[mailbox]map[*client]struct{}
@@ -51,11 +63,12 @@ type hub struct {
 	many     int // from this many on, each client may hold only a few
 	maxConns int
 	pushes   *pushes
+	wait     *waiting
 	key      *relayKey // nil for the plain protocol
 }
 
 func newHub(maxConns int, n notifier) *hub {
-	return &hub{boxes: map[mailbox]map[*client]struct{}{}, many: manyMailboxes, maxConns: maxConns, pushes: newPushes(n)}
+	return &hub{boxes: map[mailbox]map[*client]struct{}{}, many: manyMailboxes, maxConns: maxConns, pushes: newPushes(n), wait: newWaiting()}
 }
 
 func (h *hub) admit() bool {
@@ -71,6 +84,7 @@ func (h *hub) admit() bool {
 func (h *hub) subscribe(c *client, ids []byte) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	var added []mailbox
 	for ; len(ids) > 0; ids = ids[idBytes:] {
 		m := mailbox(ids[:idBytes])
 		if _, ok := c.subs[m]; ok {
@@ -85,7 +99,9 @@ func (h *hub) subscribe(c *client, ids []byte) bool {
 			h.boxes[m] = map[*client]struct{}{}
 		}
 		h.boxes[m][c] = struct{}{}
+		added = append(added, m)
 	}
+	h.offer(c, added)
 	return true
 }
 
@@ -109,6 +125,10 @@ func (h *hub) unsubscribe(c *client, ids []byte) {
 	for ; len(ids) > 0; ids = ids[idBytes:] {
 		h.removeLocked(c, mailbox(ids[:idBytes]))
 	}
+	c.queue = slices.DeleteFunc(c.queue, func(it *item) bool {
+		_, ok := c.subs[it.box]
+		return !ok
+	})
 }
 
 func (h *hub) drop(c *client) {
@@ -118,6 +138,7 @@ func (h *hub) drop(c *client) {
 	for m := range c.subs {
 		h.removeLocked(c, m)
 	}
+	h.leave(c)
 	h.clients--
 }
 
@@ -142,20 +163,36 @@ func (h *hub) handle(c *client, msg []byte) bool {
 	}
 	body := msg[1:]
 	switch msg[0] {
-	case opSubscribe, opUnsubscribe:
+	case opSubscribe, opUnsubscribe, opConfirm:
 		if len(body) == 0 || len(body)%idBytes != 0 || len(body) > maxIDsPerMessage*idBytes {
 			return false
 		}
-		if msg[0] == opSubscribe {
+		switch msg[0] {
+		case opSubscribe:
 			return h.subscribe(c, body)
+		case opConfirm:
+			h.confirm(body)
+		default:
+			h.unsubscribe(c, body)
 		}
-		h.unsubscribe(c, body)
 		return true
 	case opFrame:
 		if len(body) != idBytes+frameBytes {
 			return false
 		}
 		h.forward(c, msg)
+		return true
+	case opStoreDay, opStoreWeek:
+		if len(body) != idBytes+frameBytes {
+			return false
+		}
+		h.store(c, msg[0] == opStoreWeek, body)
+		return true
+	case opHello:
+		if len(body) != 0 {
+			return false
+		}
+		reply(c, opHello, h.wait.run)
 		return true
 	case opRegister:
 		return h.pushes.register(c, body)

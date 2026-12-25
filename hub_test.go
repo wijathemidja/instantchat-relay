@@ -56,7 +56,7 @@ func waitBoxes(t *testing.T, h *hub, n int) {
 
 func TestMailboxesAreSharedOutWhenBusy(t *testing.T) {
 	h := newHub(10, nil)
-	h.many = 300
+	h.many = 600
 	ids := func(who byte, from, n int) []byte {
 		b := make([]byte, n*idBytes)
 		for i := range n {
@@ -65,17 +65,17 @@ func TestMailboxesAreSharedOutWhenBusy(t *testing.T) {
 		return b
 	}
 	greedy := &client{subs: map[mailbox]struct{}{}}
-	if !h.subscribe(greedy, ids(1, 0, 300)) {
+	if !h.subscribe(greedy, ids(1, 0, 600)) {
 		t.Fatal("refused while there was room")
 	}
-	if h.subscribe(greedy, ids(1, 300, 1)) {
+	if h.subscribe(greedy, ids(1, 600, 1)) {
 		t.Fatal("one client took more than its share")
 	}
 	other := &client{subs: map[mailbox]struct{}{}}
 	if !h.subscribe(other, ids(2, 0, busyMailboxes)) {
 		t.Fatal("an ordinary client was refused")
 	}
-	h.unsubscribe(greedy, append(ids(1, 0, 300), ids(1, 0, 300)...))
+	h.unsubscribe(greedy, append(ids(1, 0, 600), ids(1, 0, 600)...))
 	if h.held != busyMailboxes || len(h.boxes) != busyMailboxes {
 		t.Fatalf("held = %d, boxes = %d", h.held, len(h.boxes))
 	}
@@ -127,7 +127,7 @@ func TestRejectsMalformed(t *testing.T) {
 	s := httptest.NewServer(handler(plainPath, newHub(10, nil).serve))
 	defer s.Close()
 	for name, m := range map[string][]byte{
-		"unknown op":  {9},
+		"unknown op":  {99},
 		"short frame": append([]byte{opFrame}, make([]byte, 100)...),
 		"partial id":  append([]byte{opSubscribe}, make([]byte, 31)...),
 		"no ids":      {opSubscribe},

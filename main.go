@@ -1,4 +1,5 @@
-// Command relay forwards end-to-end encrypted frames between phones.
+// Command relay forwards end-to-end encrypted frames between phones, and holds
+// them for phones that are away.
 // It keeps everything in memory, writes nothing to disk and has no accounts.
 package main
 
@@ -35,6 +36,7 @@ func main() {
 	frontFor := flag.String("front", "", "be the front door for this sealed relay, e.g. wss://relay.example.com/s1")
 	topics := flag.String("apns-topic", "com.wijathemidja.minute,com.wijathemidja.minutex,com.wijathemidja.vibeinstantchat", "bundle ids of the apps that may get notifications")
 	pushMB := flag.Int("push-memory", 256, "most memory to use for notification sign-ups, in MB")
+	waitMB := flag.Int("wait-memory", 1024, "most memory to use for messages to phones that are away, in MB")
 	flag.Parse()
 	out := log.New(os.Stderr, "", 0)
 
@@ -59,6 +61,12 @@ func main() {
 	}
 	h := newHub(*conns, n)
 	h.pushes.maxTotal = *pushMB * 1_000_000 / bytesPerBell
+	h.wait.maxTotal = *waitMB * 1_000_000 / bytesPerItem
+	go func() {
+		for range time.Tick(time.Minute) {
+			h.expire()
+		}
+	}()
 	go func() {
 		for range time.Tick(time.Hour) {
 			h.pushes.sweep()
