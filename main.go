@@ -43,7 +43,7 @@ func main() {
 		if err != nil {
 			out.Fatal(err)
 		}
-		out.Printf("vibeinstantchat front door on %s", *addr)
+		out.Printf("instantchat front door on %s", *addr)
 		listen(out, *addr, *cert, *key, handler(sealedPath, f.serve))
 	}
 
@@ -81,7 +81,7 @@ func main() {
 		}
 		go listen(out, *onionAddr, "", "", serve)
 	}
-	out.Printf("vibeinstantchat relay on %s", *addr)
+	out.Printf("instantchat relay on %s", *addr)
 	listen(out, *addr, *cert, *key, serve)
 }
 
