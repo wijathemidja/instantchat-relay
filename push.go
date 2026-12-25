@@ -26,7 +26,9 @@ const (
 	bytesPerBell = 200              // measured after heavy turnover
 	deviceCost   = 8                // what an entry itself takes, counted in bells
 	pushInterval = 20 * time.Second // per phone
+	awakeWait    = 2 * time.Second  // for a sign of life from a connected phone
 	deviceTTL    = 31 * 24 * time.Hour
+	tryTimeout   = 3 * time.Second // per attempt to reach Apple
 )
 
 // device is a phone that wants notifications while it is away. It lives only
@@ -37,6 +39,7 @@ type device struct {
 	online *client
 	seen   time.Time
 	pushed time.Time
+	asking bool // waiting for a sign of life
 	age    *list.Element
 }
 
@@ -51,6 +54,7 @@ type pushes struct {
 	devices map[string]*device
 	bells   map[mailbox]*device
 	now     func() time.Time
+	awake   time.Duration
 
 	// Memory is bounded: when full, the phone not heard from for longest goes.
 	age      *list.List // newest first
@@ -59,7 +63,7 @@ type pushes struct {
 }
 
 func newPushes(n notifier) *pushes {
-	return &pushes{n: n, devices: map[string]*device{}, bells: map[mailbox]*device{}, now: time.Now,
+	return &pushes{n: n, devices: map[string]*device{}, bells: map[mailbox]*device{}, now: time.Now, awake: awakeWait,
 		age: list.New(), maxTotal: 256_000_000 / bytesPerBell}
 }
 
@@ -158,20 +162,44 @@ func (p *pushes) offline(c *client) {
 	defer p.mu.Unlock()
 	if c.dev != nil {
 		c.dev.online = nil
+		c.dev.pushed = time.Time{} // One it got while open does not count.
 		c.dev = nil
 	}
 }
 
+// ring notifies a phone that is away. One that fell asleep without a goodbye
+// seems connected for up to 40 seconds, so a phone that stays silent is notified
+// too. iOS shows nothing if the app turns out to be open.
 func (p *pushes) ring(id mailbox) {
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	d := p.bells[id]
+	if d == nil || d.asking {
+		return
+	}
+	if d.online == nil {
+		p.pushLocked(d)
+		return
+	}
+	d.asking = true
+	// Its answer to the message itself may have come just before the bell.
+	since := time.Now().Add(-time.Second).UnixNano()
+	time.AfterFunc(p.awake, func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		d.asking = false
+		if p.devices[d.token] == d && (d.online == nil || d.online.heard.Load() < since) {
+			p.pushLocked(d)
+		}
+	})
+}
+
+func (p *pushes) pushLocked(d *device) {
 	now := p.now()
-	if d == nil || d.online != nil || now.Sub(d.pushed) < pushInterval {
-		p.mu.Unlock()
+	if now.Sub(d.pushed) < pushInterval {
 		return
 	}
 	d.pushed = now
-	p.mu.Unlock()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -274,20 +302,36 @@ func (a *apns) send(ctx context.Context, token, topic string) (valid, wrongApp b
 	if err != nil {
 		return true, false
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.host+"/3/device/"+token, bytes.NewReader([]byte(payload)))
-	if err != nil {
-		return true, false
-	}
-	req.Header.Set("authorization", "bearer "+jwt)
-	req.Header.Set("apns-topic", topic)
-	req.Header.Set("apns-push-type", "alert")
-	req.Header.Set("apns-priority", "10")
-	req.Header.Set("apns-collapse-id", "ring")
-	// Pointless once the caller has given up.
-	req.Header.Set("apns-expiration", fmt.Sprint(time.Now().Add(100*time.Second).Unix()))
-	res, err := a.http.Do(req)
-	if err != nil {
-		return true, false
+	var res *http.Response
+	for try := 0; ; try++ {
+		tctx, done := context.WithTimeout(ctx, tryTimeout)
+		defer done()
+		req, err := http.NewRequestWithContext(tctx, http.MethodPost, a.host+"/3/device/"+token, bytes.NewReader([]byte(payload)))
+		if err != nil {
+			return true, false
+		}
+		req.Header.Set("authorization", "bearer "+jwt)
+		req.Header.Set("apns-topic", topic)
+		req.Header.Set("apns-push-type", "alert")
+		req.Header.Set("apns-priority", "10")
+		req.Header.Set("apns-collapse-id", "ring")
+		// Pointless once the caller has given up.
+		req.Header.Set("apns-expiration", fmt.Sprint(time.Now().Add(100*time.Second).Unix()))
+		res, err = a.http.Do(req)
+		if err == nil && res.StatusCode < 500 {
+			break
+		}
+		if try == 2 || ctx.Err() != nil {
+			if err == nil {
+				break
+			}
+			fmt.Fprintln(os.Stderr, "apns: no answer")
+			return true, false
+		}
+		if err == nil {
+			res.Body.Close()
+		}
+		a.http.CloseIdleConnections() // The old one may have died quietly.
 	}
 	defer res.Body.Close()
 	if res.StatusCode == http.StatusOK {

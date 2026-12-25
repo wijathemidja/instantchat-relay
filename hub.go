@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -46,6 +47,8 @@ type client struct {
 	out  chan []byte
 	subs map[mailbox]struct{} // guarded by hub.mu
 	dev  *device              // guarded by pushes.mu
+	// When the phone last sent something, in Unix nanoseconds.
+	heard atomic.Int64
 
 	queue       []*item // to hand over; guarded by hub.mu
 	unconfirmed int     // guarded by hub.mu
@@ -275,6 +278,7 @@ func (h *hub) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		tokens--
+		c.heard.Store(now.UnixNano())
 		if !h.handle(c, msg) {
 			ws.Close(websocket.StatusPolicyViolation, "protocol")
 			return

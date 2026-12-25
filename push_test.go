@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -59,14 +60,21 @@ func TestPushOnlyWhenAway(t *testing.T) {
 	p := newPushes(f)
 	now := time.Now()
 	p.now = func() time.Time { return now }
+	p.awake = 20 * time.Millisecond
 	tok := strings.Repeat("ab", 32)
 	a, b := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32)
 	c := &client{}
 	if !p.register(c, reg(1, tok, a, b)) {
 		t.Fatal("refused")
 	}
+	c.heard.Store(time.Now().UnixNano())
 	p.ring(mailbox(a))
 	none(t, f) // The app is open.
+	c.heard.Store(time.Now().Add(-time.Minute).UnixNano())
+	p.ring(mailbox(a))
+	p.ring(mailbox(a))
+	one(t, f, tok) // Asleep without having said so.
+	none(t, f)
 	p.offline(c)
 	p.ring(mailbox(a))
 	one(t, f, tok)
@@ -131,6 +139,7 @@ func TestAPNsRequest(t *testing.T) {
 	os.WriteFile(file, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600)
 
 	status := http.StatusOK
+	var fails atomic.Int32
 	s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("apns-topic") == "com.other" {
 			w.WriteHeader(http.StatusBadRequest)
@@ -150,6 +159,11 @@ func TestAPNsRequest(t *testing.T) {
 		if string(body) != payload {
 			t.Error("payload is not the fixed text")
 		}
+		if fails.Load() > 0 {
+			fails.Add(-1)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		w.WriteHeader(status)
 	}))
 	s.EnableHTTP2 = true
@@ -162,6 +176,10 @@ func TestAPNsRequest(t *testing.T) {
 	a.http = s.Client()
 	if !a.notify(t.Context(), "abcd") {
 		t.Fatal("rejected a good token")
+	}
+	fails.Store(2)
+	if !a.notify(t.Context(), "abcd") || fails.Load() != 0 {
+		t.Fatal("did not try again")
 	}
 	status = http.StatusGone
 	if a.notify(t.Context(), "abcd") {
