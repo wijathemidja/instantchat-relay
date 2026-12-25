@@ -209,7 +209,7 @@ type apns struct {
 
 func loadAPNs(keyFile, keyID, teamID string, topics []string, host string) (*apns, error) {
 	if keyID == "" || teamID == "" {
-		return nil, errors.New("VIBEINSTANTCHAT_APNS_KEY_ID and VIBEINSTANTCHAT_APNS_TEAM_ID are required")
+		return nil, errors.New("RELAY_APNS_KEY_ID and RELAY_APNS_TEAM_ID are required")
 	}
 	raw, err := os.ReadFile(keyFile)
 	if err != nil {

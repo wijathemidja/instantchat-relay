@@ -1,0 +1,5 @@
+/relay
+/instantchat-relay
+*.key
+*.pem
+*.p8

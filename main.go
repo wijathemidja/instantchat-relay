@@ -45,14 +45,14 @@ func main() {
 		if err != nil {
 			out.Fatal(err)
 		}
-		out.Printf("instantchat front door on %s", *addr)
+		out.Printf("front door on %s", *addr)
 		listen(out, *addr, *cert, *key, handler(sealedPath, f.serve))
 	}
 
 	// Secrets come from the environment and a key file, never from flags.
 	var n notifier
-	if f := os.Getenv("VIBEINSTANTCHAT_APNS_KEY_FILE"); f != "" {
-		a, err := loadAPNs(f, os.Getenv("VIBEINSTANTCHAT_APNS_KEY_ID"), os.Getenv("VIBEINSTANTCHAT_APNS_TEAM_ID"), strings.Split(*topics, ","), "https://api.push.apple.com")
+	if f := os.Getenv("RELAY_APNS_KEY_FILE"); f != "" {
+		a, err := loadAPNs(f, os.Getenv("RELAY_APNS_KEY_ID"), os.Getenv("RELAY_APNS_TEAM_ID"), strings.Split(*topics, ","), "https://api.push.apple.com")
 		if err != nil {
 			out.Fatal(err)
 		}
@@ -89,7 +89,7 @@ func main() {
 		}
 		go listen(out, *onionAddr, "", "", serve)
 	}
-	out.Printf("instantchat relay on %s", *addr)
+	out.Printf("relay on %s", *addr)
 	listen(out, *addr, *cert, *key, serve)
 }
 

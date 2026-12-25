@@ -54,7 +54,7 @@ func (p plainConn) write(ctx context.Context, m []byte) error {
 	return p.ws.Write(ctx, websocket.MessageBinary, m)
 }
 
-// kdf matches relayKdf in vibeinstantchat_core. The label is minute's, so that
+// kdf matches relayKdf in instantchat. The label is minute's, so that
 // apps made from it can share a relay. Conversations use other labels.
 func kdf(key []byte, label string, data ...[]byte) []byte {
 	h, err := blake2b.New256(key)
